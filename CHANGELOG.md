@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.0](https://github.com/navio/workflow-manager/compare/v0.16.2...v0.17.0) (2026-12-02)
+
+
+### Features
+
+* **acp:** support structured MCP servers ([#136](https://github.com/navio/workflow-manager/issues/136)) ([77b67a2](https://github.com/navio/workflow-manager/commit/77b67a208682bc3fd8d21a910d7a5cb6afb481e5))
+
 ## [0.16.2](https://github.com/navio/workflow-manager/compare/v0.16.1...v0.16.2) (2026-09-19)
 
 
