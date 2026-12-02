@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { executePiAgentStep, normalizeTimeout } from "../src/piAgentExecutor.ts";
-import type { InputEnvelope, StepDefinition, WorkflowDefinition } from "../src/types.ts";
+import type { InputEnvelope, McpConfig, StepDefinition, WorkflowDefinition } from "../src/types.ts";
 import { fakePiAgentScript, hangingPiAgentScript } from "./helpers/piAgentFake.ts";
 
 async function waitFor(check: () => boolean, timeoutMs: number): Promise<boolean> {
@@ -130,6 +130,44 @@ describe("piAgentExecutor", () => {
     expect(metrics.sections.previousOutput).toBe(0);
     expect(metrics.sections.context).toBeGreaterThan(0);
     expect(metrics.sections.objective).toBe("Implement the feature".length);
+  });
+
+  it("writes structured MCP servers to a per-run Pi config directory", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wfm-pi-agent-mcp-"));
+    const globalAgentDir = fs.mkdtempSync(path.join(os.tmpdir(), "wfm-pi-agent-global-"));
+    fs.writeFileSync(
+      path.join(globalAgentDir, "mcp.json"),
+      JSON.stringify({ mcpServers: { existing: { url: "https://existing.example/mcp" } } }),
+      "utf-8"
+    );
+    const script = fakePiAgentScript(dir);
+    const mcpConfig: McpConfig = {
+      name: "remote",
+      type: "http",
+      url: "https://remote.example/mcp",
+      headers: { Authorization: "Bearer $" + "{REMOTE_TOKEN}" },
+    };
+    const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = globalAgentDir;
+    try {
+      const input = baseInput();
+      input.priming_configuration = { ...input.priming_configuration, mcp_endpoints: [mcpConfig] };
+      const result = await executePiAgentStep(baseStep({ command: process.execPath, args: [script], runDir: dir }), input, 1);
+
+      expect(result.execution_status).toBe("SUCCESS");
+      expect(result.mutated_payload.sawPiAgentDir).toBe(path.join(dir, "pi-agent"));
+      expect(result.mutated_payload.sawPiMcpServers).toEqual({
+        existing: { url: "https://existing.example/mcp" },
+        remote: {
+          type: "http",
+          url: "https://remote.example/mcp",
+          headers: { Authorization: "Bearer $" + "{REMOTE_TOKEN}" },
+        },
+      });
+    } finally {
+      if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+    }
   });
 
   it("invokes the pi CLI with print mode, model, and system prompt flags", async () => {

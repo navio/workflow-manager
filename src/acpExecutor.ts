@@ -19,6 +19,9 @@ import { resolveSkill } from "./skillResolver.js";
 import type {
   AdapterKey,
   InputEnvelope,
+  McpConfig,
+  McpServerConfig,
+  McpStringMap,
   OutputEnvelope,
   StepDefinition,
   StepExecutionHooks,
@@ -38,14 +41,14 @@ interface ResolvedAcpCommand {
 // @agentclientprotocol bridge — `codex` itself has no native ACP, handshake confirmed
 // against codex-acp 1.1. kimi/opencode/gemini/qwen need no bridge — each CLI speaks
 // ACP natively: kimi via `kimi acp`, opencode via `opencode acp`, Gemini CLI (the
-// official Google agent, npm package @google/gemini-cli) via `gemini --acp`, and Qwen
+// official Google agent, npm package @google/gemini-cli) via `gemini --experimental-acp`, and Qwen
 // Code (the official Qwen agent, npm package @qwen-code/qwen-code) via
 // `qwen --acp --experimental-skills` — all per the agentclientprotocol.com registry.
 // All overridable via payload.acpCommand / acpArgs or WFM_ACP_COMMAND.
 const ACP_COMMAND_PRESETS: Record<string, ResolvedAcpCommand> = {
   "claude-code": { command: "claude-code-acp", args: [] },
   opencode: { command: "opencode", args: ["acp"] },
-  gemini: { command: "gemini", args: ["--acp"] },
+  gemini: { command: "gemini", args: ["--experimental-acp"] },
   codex: { command: "codex-acp", args: [] },
   kimi: { command: "kimi", args: ["acp"] },
   qwen: { command: "qwen", args: ["--acp", "--experimental-skills"] },
@@ -177,15 +180,95 @@ function decidePermission(req: RequestPermissionRequest, policy: PermissionPolic
   return { outcome: { outcome: "selected", optionId: chosen.optionId } };
 }
 
-function buildMcpServers(endpoints: string[]): { servers: McpServer[]; skipped: string[] } {
+function mcpPairs(values: McpStringMap | undefined): Array<{ name: string; value: string }> {
+  return Array.isArray(values) ? values.map(({ name, value }) => ({ name, value })) : Object.entries(values ?? {}).map(([name, value]) => ({ name, value }));
+}
+
+function mcpHeaders(headers: McpStringMap | undefined): Array<{ name: string; value: string }> {
+  return mcpPairs(headers);
+}
+
+function mcpEnv(env: McpStringMap | undefined): Array<{ name: string; value: string }> {
+  return mcpPairs(env);
+}
+
+function inferredMcpTransport(config: McpServerConfig): McpServerConfig["type"] | undefined {
+  return config.type ?? (config.url ? "http" : config.command ? "stdio" : config.serverId ? "acp" : undefined);
+}
+
+function mcpLabel(config: McpConfig, index: number): string {
+  if (typeof config === "string") {
+    if (/^https?:\/\//i.test(config)) {
+      try {
+        return new URL(config).hostname;
+      } catch {
+        return `legacy-${index + 1}`;
+      }
+    }
+    return `legacy-${index + 1}`;
+  }
+  return config.name || `entry-${index + 1}`;
+}
+
+export function buildMcpServers(configs: McpConfig[]): { servers: McpServer[]; skipped: string[] } {
   const servers: McpServer[] = [];
   const skipped: string[] = [];
-  for (const endpoint of endpoints) {
-    if (/^https?:\/\//i.test(endpoint)) {
-      servers.push({ type: "http", name: endpoint, url: endpoint, headers: [] });
-    } else {
-      skipped.push(endpoint);
+  for (const [index, config] of configs.entries()) {
+    if (typeof config === "string") {
+      if (/^https?:\/\//i.test(config)) {
+        servers.push({ type: "http", name: config, url: config, headers: [] });
+      } else {
+        skipped.push(mcpLabel(config, index));
+      }
+      continue;
     }
+
+    if (config.enabled === false) continue;
+    const transport = inferredMcpTransport(config);
+    const label = mcpLabel(config, index);
+    if (!config.name || !transport) {
+      skipped.push(label);
+      continue;
+    }
+
+    if (transport === "http" || transport === "streamable-http" || transport === "sse") {
+      if (!config.url) {
+        skipped.push(label);
+        continue;
+      }
+      servers.push({
+        type: transport === "sse" ? "sse" : "http",
+        name: config.name,
+        url: config.url,
+        headers: mcpHeaders(config.headers),
+      });
+      continue;
+    }
+
+    if (transport === "stdio") {
+      if (!config.command) {
+        skipped.push(label);
+        continue;
+      }
+      servers.push({
+        name: config.name,
+        command: config.command,
+        args: config.args ?? [],
+        env: mcpEnv(config.env),
+      });
+      continue;
+    }
+
+    if (transport === "acp") {
+      if (!config.serverId) {
+        skipped.push(label);
+        continue;
+      }
+      servers.push({ type: "acp", name: config.name, serverId: config.serverId });
+      continue;
+    }
+
+    skipped.push(label);
   }
   return { servers, skipped };
 }
@@ -334,7 +417,7 @@ export function executeAcpStep(
   const policy = permissionPolicy(step);
   const { servers: mcpServers, skipped } = buildMcpServers(input.priming_configuration.mcp_endpoints);
   if (skipped.length > 0) {
-    hooks?.onStderr?.(`[acp] ignoring non-http MCP endpoints (need structured config): ${skipped.join(", ")}\n`);
+    hooks?.onStderr?.(`[acp] ignoring unsupported MCP entries: ${skipped.join(", ")}\n`);
   }
   const { prompt: promptText, metrics: contextMetrics } = composePrompt(step, input, workflow, workflowFilePath);
 

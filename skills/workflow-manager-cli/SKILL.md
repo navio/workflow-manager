@@ -68,7 +68,7 @@ Adapters (set per step via `taskSpec.adapterKey`; omit for the default):
 | `opencode` | real (default) | ACP preset (`opencode acp`). Runs real by default and requires the `opencode` CLI on the host. Set `payload.useRealAdapter: false` to mock. |
 | `codex` | mock / opt-in | Mock by default; routes through `acp` when `useRealAdapter` and an `acpCommand`/`acpAgent` are set. |
 | `kimi` | real (opt-in) | ACP preset (`kimi acp`) — the Kimi CLI speaks ACP natively, no bridge needed. Routes through `acp` when `useRealAdapter` is true. Reuses the Kimi CLI's own auth (`/login`). |
-| `gemini` | real (opt-in) | ACP preset (`gemini --acp`) — the official Gemini CLI (`@google/gemini-cli`) speaks ACP natively, no bridge needed. Routes through `acp` when `useRealAdapter` is true. Reuses the Gemini CLI's own auth. |
+| `gemini` | real (opt-in) | ACP preset (`gemini --experimental-acp`) — the official Gemini CLI (`@google/gemini-cli`) speaks ACP natively, no bridge needed. Routes through `acp` when `useRealAdapter` is true. Reuses the Gemini CLI's own auth. |
 | `qwen` | real (opt-in) | ACP preset (`qwen --acp --experimental-skills`) — the official Qwen Code CLI (`@qwen-code/qwen-code`) speaks ACP natively, no bridge needed. Routes through `acp` when `useRealAdapter` is true. Reuses the Qwen Code CLI's own auth. |
 | `mock` | mock | Deterministic simulation for tests and examples. |
 
@@ -80,7 +80,7 @@ Provider API keys are inferred from `taskSpec.init.model` and checked by `wfm do
 
 Steps can also declare extra required env vars in `taskSpec.payload.requiredEnv`.
 
-For custom `pi-agent` commands, the run directory exposes `input.json` / `output.json` envelopes through the `WFM_PI_INPUT_FILE` and `WFM_PI_OUTPUT_FILE` env vars.
+For custom `pi-agent` commands, the run directory exposes `input.json` / `output.json` envelopes through the `WFM_PI_INPUT_FILE` and `WFM_PI_OUTPUT_FILE` env vars. Structured `taskSpec.init.mcps` entries are merged into a per-run Pi MCP configuration through `PI_CODING_AGENT_DIR`; use named `http`/`streamable-http` or `stdio` entries for Pi, and `sse`/`acp` entries when the selected ACP agent supports them.
 
 ## Workflow anatomy
 
@@ -107,7 +107,11 @@ steps:
       init:
         context: { repo: example/repo }
         skills: [architecture, planning]      # resolved step skills, see below
-        mcps: [mcp://github]
+        mcps:
+          - name: github
+            type: http
+            url: https://example.test/mcp
+            headers: { Authorization: "Bearer <GITHUB_MCP_TOKEN>" }
         systemPrompts: [Focus on architecture trade-offs]
         model: openrouter/anthropic/claude-sonnet-4
       payload: {}

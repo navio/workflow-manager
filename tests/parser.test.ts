@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseWorkflowFile, parseWorkflowJson, parseWorkflowMarkdown, validateWorkflow } from "../src/parser.ts";
+import type { McpConfig } from "../src/types.ts";
 
 describe("parser", () => {
   it("parses frontmatter workflow with objectives and init config", () => {
@@ -32,6 +33,53 @@ steps:
     expect(wf.steps[0].taskSpec?.adapterKey).toBe("opencode");
     expect(wf.steps[0].taskSpec?.init?.skills).toContain("analysis");
     expect(validateWorkflow(wf)).toEqual([]);
+  });
+
+  it("preserves structured MCP server configs", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wm-mcp-"));
+    const file = path.join(dir, "workflow.json");
+    const mcps = [
+      { name: "remote", type: "http", url: "https://example.com/mcp", headers: { Authorization: "Bearer $" + "{TOKEN}" } },
+      { name: "local", type: "stdio", command: "node", args: ["server.mjs"], env: { MODE: "test" } },
+    ];
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ key: "structured-mcp", title: "Structured MCP", steps: [{ key: "s1", kind: "task", taskSpec: { init: { mcps } } }] }),
+      "utf-8"
+    );
+
+    const wf = parseWorkflowJson(file);
+    expect(wf.steps[0].taskSpec?.init?.mcps).toEqual(mcps);
+    expect(validateWorkflow(wf)).toEqual([]);
+  });
+
+  it("rejects malformed structured MCP configs", () => {
+    const errors = validateWorkflow({
+      key: "invalid-mcp",
+      title: "Invalid MCP",
+      steps: [
+        {
+          key: "s1",
+          kind: "task",
+          taskSpec: {
+            init: {
+              mcps: [{ name: "bad name", type: "stdio", args: [1] } as unknown as McpConfig],
+            },
+          },
+        },
+      ],
+    });
+
+    expect(errors.some((error) => error.includes("MCP name must contain"))).toBe(true);
+    expect(errors.some((error) => error.includes("requires command for stdio"))).toBe(true);
+    expect(errors.some((error) => error.includes("args must be a string array"))).toBe(true);
+
+    const shapeErrors = validateWorkflow({
+      key: "invalid-mcp-shape",
+      title: "Invalid MCP Shape",
+      steps: [{ key: "s1", kind: "task", taskSpec: { init: { mcps: {} as unknown as McpConfig[] } } }],
+    });
+    expect(shapeErrors).toContain("Step s1 mcps must be an array");
   });
 
   it("validates bad dependencies and unsupported adapters", () => {

@@ -1,9 +1,19 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { type ContextMetrics, createContextMetricsBuilder } from "./contextMetrics.js";
 import { resolveSkill } from "./skillResolver.js";
-import type { InputEnvelope, OutputEnvelope, StepDefinition, StepExecutionHooks, WorkflowDefinition } from "./types.js";
+import type {
+  InputEnvelope,
+  McpConfig,
+  McpServerConfig,
+  McpStringMap,
+  OutputEnvelope,
+  StepDefinition,
+  StepExecutionHooks,
+  WorkflowDefinition,
+} from "./types.js";
 
 export const DEFAULT_PI_COMMAND = "pi";
 
@@ -26,6 +36,181 @@ interface PiAgentInputFile {
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function resolvePiAgentDir(): string {
+  const configured = process.env.PI_CODING_AGENT_DIR?.trim();
+  if (!configured) return path.join(os.homedir(), ".pi", "agent");
+  if (configured === "~") return os.homedir();
+  if (configured.startsWith("~/")) return path.join(os.homedir(), configured.slice(2));
+  return path.resolve(configured);
+}
+
+function mcpTransport(config: McpServerConfig): McpServerConfig["type"] | undefined {
+  return config.type ?? (config.url ? "http" : config.command ? "stdio" : config.serverId ? "acp" : undefined);
+}
+
+function mcpLabel(config: McpConfig, index: number): string {
+  if (typeof config === "string") {
+    if (/^https?:\/\//i.test(config)) {
+      try {
+        return new URL(config).hostname;
+      } catch {
+        return `legacy-${index + 1}`;
+      }
+    }
+    return `legacy-${index + 1}`;
+  }
+  return config.name || `entry-${index + 1}`;
+}
+
+function mcpObject(values: McpStringMap | undefined): Record<string, string> | undefined {
+  if (!values) return undefined;
+  return Array.isArray(values)
+    ? Object.fromEntries(values.map(({ name, value }) => [name, value]))
+    : values;
+}
+
+function sharedPiMcpFields(config: McpServerConfig): Record<string, unknown> {
+  const fields: Record<string, unknown> = {};
+  if (config.description !== undefined) fields.description = config.description;
+  if (config.enabled !== undefined) fields.enabled = config.enabled;
+  if (config.timeout !== undefined) fields.timeout = config.timeout;
+  if (config.exposure !== undefined) fields.exposure = config.exposure;
+  if (config.toolExposure !== undefined) fields.toolExposure = config.toolExposure;
+  return fields;
+}
+
+function piMcpServer(
+  config: McpConfig,
+  index: number
+): { name: string; config: Record<string, unknown> } | { skipped: string } | null {
+  if (typeof config === "string") {
+    if (!/^https?:\/\//i.test(config)) return { skipped: mcpLabel(config, index) };
+    try {
+      const hostname = new URL(config).hostname.replace(/[^a-zA-Z0-9_-]/g, "-");
+      return {
+        name: `mcp-${hostname || index + 1}`,
+        config: { type: "http", url: config },
+      };
+    } catch {
+      return { skipped: mcpLabel(config, index) };
+    }
+  }
+
+  const label = mcpLabel(config, index);
+  if (!config.name) return { skipped: label };
+  if (config.enabled === false) return { name: config.name, config: { enabled: false } };
+
+  const transport = mcpTransport(config);
+  const shared = sharedPiMcpFields(config);
+  if (transport === "http" || transport === "streamable-http") {
+    if (!config.url) return { skipped: label };
+    return {
+      name: config.name,
+      config: {
+        ...shared,
+        type: "http",
+        url: config.url,
+        ...(mcpObject(config.headers) ? { headers: mcpObject(config.headers) } : {}),
+      },
+    };
+  }
+  if (transport === "stdio") {
+    if (!config.command) return { skipped: label };
+    return {
+      name: config.name,
+      config: {
+        ...shared,
+        type: "stdio",
+        command: config.command,
+        args: config.args ?? [],
+        ...(mcpObject(config.env) ? { env: mcpObject(config.env) } : {}),
+        ...(config.cwd ? { cwd: config.cwd } : {}),
+      },
+    };
+  }
+  return { skipped: label };
+}
+
+function existingPath(filePath: string): boolean {
+  try {
+    fs.lstatSync(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function linkPiAgentResources(sourceDir: string, targetDir: string): void {
+  if (path.resolve(sourceDir) === path.resolve(targetDir)) return;
+  const resources = [
+    "auth.json",
+    "mcp-auth.json",
+    "models.json",
+    "models-store.json",
+    "settings.json",
+    "AGENTS.md",
+    "AGENTS.override.md",
+    "AGENTS.MD",
+    "CLAUDE.md",
+    "CLAUDE.MD",
+    "SYSTEM.md",
+    "APPEND_SYSTEM.md",
+    "keybindings.json",
+    "trust.json",
+    "extensions",
+    "skills",
+    "prompts",
+    "themes",
+  ];
+  for (const resource of resources) {
+    const sourcePath = path.join(sourceDir, resource);
+    const targetPath = path.join(targetDir, resource);
+    if (!existingPath(sourcePath) || existingPath(targetPath)) continue;
+    fs.symlinkSync(sourcePath, targetPath);
+  }
+}
+
+function readPiMcpServers(agentDir: string): Record<string, unknown> {
+  const configPath = path.join(agentDir, "mcp.json");
+  if (!fs.existsSync(configPath)) return {};
+  const parsed: unknown = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+  const record = asRecord(parsed);
+  if (record.mcpServers === undefined) return {};
+  if (!isRecord(record.mcpServers)) throw new Error(`${configPath} must define mcpServers as an object`);
+  return { ...record.mcpServers };
+}
+
+function preparePiMcpConfig(configs: McpConfig[], runDir: string): { agentDir?: string; skipped: string[] } {
+  const servers: Array<{ name: string; config: Record<string, unknown> }> = [];
+  const skipped: string[] = [];
+  for (const [index, config] of configs.entries()) {
+    const prepared = piMcpServer(config, index);
+    if (!prepared) continue;
+    if ("skipped" in prepared) {
+      skipped.push(prepared.skipped);
+    } else {
+      servers.push(prepared);
+    }
+  }
+  if (servers.length === 0) return { skipped };
+
+  const agentDir = path.join(runDir, "pi-agent");
+  fs.mkdirSync(agentDir, { recursive: true });
+  const mergedServers = readPiMcpServers(resolvePiAgentDir());
+  for (const server of servers) mergedServers[server.name] = server.config;
+  fs.writeFileSync(path.join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: mergedServers }, null, 2), {
+    encoding: "utf-8",
+    mode: 0o600,
+  });
+  fs.chmodSync(path.join(agentDir, "mcp.json"), 0o600);
+  linkPiAgentResources(resolvePiAgentDir(), agentDir);
+  return { agentDir, skipped };
 }
 
 export function normalizeTimeout(value: unknown, fallbackMs = 600000): number {
@@ -176,6 +361,11 @@ function computeContextMetrics(input: InputEnvelope, resolvedSkills: ResolvedPiS
   return metrics.build();
 }
 
+function describeMcp(config: McpConfig): string {
+  if (typeof config === "string") return config;
+  return config.type ? `${config.name} (${config.type})` : config.name;
+}
+
 function describeContext(context: InputEnvelope["priming_configuration"]["context"]): string | null {
   if (typeof context === "string") {
     return context.trim() ? context : null;
@@ -212,7 +402,10 @@ function buildPrompt(step: StepDefinition, input: InputEnvelope, inputPath: stri
   }
 
   if (input.priming_configuration.mcp_endpoints.length > 0) {
-    lines.push("", `MCP endpoints declared for this step: ${input.priming_configuration.mcp_endpoints.join(", ")}`);
+    lines.push(
+      "",
+      `MCP servers declared for this step: ${input.priming_configuration.mcp_endpoints.map(describeMcp).join(", ")}`
+    );
   }
 
   lines.push(
@@ -356,6 +549,7 @@ export function executePiAgentStep(
   let args: string[];
   let contextMetrics: ContextMetrics;
   let sessionDir: string;
+  let piAgentDir: string | undefined;
 
   try {
     payload = asRecord(step.taskSpec?.payload);
@@ -373,6 +567,12 @@ export function executePiAgentStep(
     const inputFile = buildInputFile(step, input, attempt, runDir, workflow, workflowFilePath);
     fs.writeFileSync(inputPath, JSON.stringify(inputFile, null, 2), "utf-8");
 
+    const piMcpConfig = preparePiMcpConfig(input.priming_configuration.mcp_endpoints, runDir);
+    piAgentDir = piMcpConfig.agentDir;
+    if (piMcpConfig.skipped.length > 0) {
+      hooks?.onStderr?.(`[pi] ignoring unsupported MCP entries: ${piMcpConfig.skipped.join(", ")}\n`);
+    }
+
     const skillPaths = writeSkillFiles(runDir, inputFile.resolved_skills);
     const prompt = buildPrompt(step, input, inputPath, outputPath);
     fs.writeFileSync(path.join(runDir, "prompt.txt"), prompt, "utf-8");
@@ -389,7 +589,12 @@ export function executePiAgentStep(
     try {
       child = spawn(command, args, {
         stdio: ["ignore", "pipe", "pipe"],
-        env: { ...process.env, WFM_PI_INPUT_FILE: inputPath, WFM_PI_OUTPUT_FILE: outputPath },
+        env: {
+          ...process.env,
+          ...(piAgentDir ? { PI_CODING_AGENT_DIR: piAgentDir } : {}),
+          WFM_PI_INPUT_FILE: inputPath,
+          WFM_PI_OUTPUT_FILE: outputPath,
+        },
       });
     } catch (err) {
       resolve(
@@ -406,7 +611,16 @@ export function executePiAgentStep(
       return;
     }
 
-    hooks?.onStarted?.({ command, inputPath, outputPath, timeoutMs, contextMetrics, sessionDir, outputMode: "json" });
+    hooks?.onStarted?.({
+      command,
+      inputPath,
+      outputPath,
+      timeoutMs,
+      contextMetrics,
+      sessionDir,
+      piAgentDir,
+      outputMode: "json",
+    });
 
     const outChunks: string[] = [];
     const assistantChunks: string[] = [];

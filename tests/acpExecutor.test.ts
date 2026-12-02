@@ -3,8 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { executeAcpStep, normalizeTimeout, resolveAcpCommand, shouldUseRealAcp } from "../src/acpExecutor.ts";
-import type { InputEnvelope, StepDefinition, WorkflowDefinition } from "../src/types.ts";
+import { buildMcpServers, executeAcpStep, normalizeTimeout, resolveAcpCommand, shouldUseRealAcp } from "../src/acpExecutor.ts";
+import type { InputEnvelope, McpConfig, StepDefinition, WorkflowDefinition } from "../src/types.ts";
 
 const FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-acp-agent.ts");
 
@@ -88,7 +88,7 @@ describe("resolveAcpCommand / shouldUseRealAcp", () => {
 
   it("falls back to a preset for gemini", () => {
     const cmd = resolveAcpCommand({ key: "s", kind: "task", taskSpec: { adapterKey: "gemini" } }, {});
-    expect(cmd).toEqual({ command: "gemini", args: ["--acp"] });
+    expect(cmd).toEqual({ command: "gemini", args: ["--experimental-acp"] });
   });
 
   it("enables real ACP for gemini with useRealAdapter alone", () => {
@@ -146,9 +146,71 @@ describe("resolveAcpCommand / shouldUseRealAcp", () => {
     expect(normalizeTimeout(0)).toBe(600000);
     expect(normalizeTimeout(5000)).toBe(5000);
   });
+
+  it("maps legacy and structured MCP configs to ACP transports", () => {
+    const configs: McpConfig[] = [
+      "https://legacy.example/mcp",
+      {
+        name: "remote",
+        type: "http",
+        url: "https://remote.example/mcp",
+        headers: { Authorization: "Bearer $" + "{REMOTE_TOKEN}" },
+      },
+      { name: "events", type: "sse", url: "https://events.example/sse" },
+      {
+        name: "local",
+        type: "stdio",
+        command: "node",
+        args: ["server.mjs"],
+        env: [{ name: "MODE", value: "test" }],
+      },
+      { name: "provided", type: "acp", serverId: "component-server" },
+      { name: "disabled", type: "http", url: "https://disabled.example/mcp", enabled: false },
+      "filesystem",
+    ];
+
+    const result = buildMcpServers(configs);
+
+    expect(result.skipped).toEqual(["legacy-7"]);
+    expect(result.servers).toEqual([
+      { type: "http", name: "https://legacy.example/mcp", url: "https://legacy.example/mcp", headers: [] },
+      {
+        type: "http",
+        name: "remote",
+        url: "https://remote.example/mcp",
+        headers: [{ name: "Authorization", value: "Bearer $" + "{REMOTE_TOKEN}" }],
+      },
+      { type: "sse", name: "events", url: "https://events.example/sse", headers: [] },
+      { name: "local", command: "node", args: ["server.mjs"], env: [{ name: "MODE", value: "test" }] },
+      { type: "acp", name: "provided", serverId: "component-server" },
+    ]);
+  });
 });
 
 describe("executeAcpStep against a fake ACP agent", () => {
+  it("passes structured MCP servers to session/new", async () => {
+    const captureFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "wfm-acp-mcp-")), "mcp.json");
+    const input = baseInput();
+    input.priming_configuration = {
+      ...input.priming_configuration,
+      mcp_endpoints: [
+        { name: "remote", type: "http", url: "https://remote.example/mcp" },
+        { name: "local", type: "stdio", command: "node", args: ["server.mjs"] },
+      ],
+    };
+    const result = await executeAcpStep(
+      fakeAgentStep(["--capture-mcp-to", captureFile]),
+      input,
+      1
+    );
+
+    expect(result.execution_status).toBe("SUCCESS");
+    expect(JSON.parse(fs.readFileSync(captureFile, "utf-8"))).toEqual([
+      { type: "http", name: "remote", url: "https://remote.example/mcp", headers: [] },
+      { name: "local", command: "node", args: ["server.mjs"], env: [] },
+    ]);
+  });
+
   it("streams agent output and returns SUCCESS on end_turn", async () => {
     const chunks: string[] = [];
     const result = await executeAcpStep(fakeAgentStep(["--text", "streamed-acp-output"]), baseInput(), 1, undefined, undefined, {

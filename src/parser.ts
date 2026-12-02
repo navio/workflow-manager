@@ -3,9 +3,12 @@ import fs from "node:fs";
 import path from "node:path";
 import matter from "gray-matter";
 import { SUPPORTED_ADAPTERS, resolveTaskAdapter } from "./adapters.js";
-import type { AdapterKey, SkillEntry, WorkflowDefinition } from "./types.js";
+import type { AdapterKey, McpExposure, McpStringMap, McpTransport, SkillEntry, WorkflowDefinition } from "./types.js";
 
 const SKILL_NAME_PATTERN = /^[a-zA-Z0-9_.-]+$/;
+const MCP_NAME_PATTERN = /^[a-zA-Z0-9_-]+$/;
+const MCP_TRANSPORTS: McpTransport[] = ["http", "streamable-http", "sse", "stdio", "acp"];
+const MCP_EXPOSURES: McpExposure[] = ["codemode", "codemode-deferred", "deferred", "direct", "hidden"];
 
 function hashContentSha256(content: string): string {
   return createHash("sha256").update(content).digest("hex");
@@ -21,6 +24,100 @@ function isAllowedLocalSkillSourcePath(source: string): boolean {
   const withoutDot = normalized.startsWith("./") ? normalized.slice(2) : normalized;
   if (!withoutDot.startsWith("skills/")) return false;
   return withoutDot.endsWith("/SKILL.md");
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  return isRecord(value) && Object.values(value).every((entry) => typeof entry === "string");
+}
+
+function isStringMap(value: unknown): value is McpStringMap {
+  if (Array.isArray(value)) {
+    return value.every(
+      (entry) => isRecord(entry) && typeof entry.name === "string" && typeof entry.value === "string"
+    );
+  }
+  return isStringRecord(value);
+}
+
+function validateMcpEntry(entry: unknown, stepKey: string, index: number, errors: string[]): void {
+  if (typeof entry === "string") {
+    if (!entry.trim()) errors.push(`Step ${stepKey} MCP entry ${index + 1} must not be empty`);
+    return;
+  }
+  if (!isRecord(entry)) {
+    errors.push(`Step ${stepKey} MCP entry ${index + 1} must be a string or object`);
+    return;
+  }
+
+  const name = entry.name;
+  if (typeof name !== "string" || !name.trim()) {
+    errors.push(`Step ${stepKey} MCP entry ${index + 1} must define a name`);
+  } else if (!MCP_NAME_PATTERN.test(name)) {
+    errors.push(`Step ${stepKey} MCP name must contain only letters, numbers, "_", or "-": ${name}`);
+  }
+
+  const rawType = entry.type;
+  if (rawType !== undefined && (typeof rawType !== "string" || !MCP_TRANSPORTS.includes(rawType as McpTransport))) {
+    errors.push(`Step ${stepKey} MCP entry ${index + 1} has an unsupported transport: ${String(rawType)}`);
+  }
+  const transport =
+    typeof rawType === "string" && MCP_TRANSPORTS.includes(rawType as McpTransport)
+      ? (rawType as McpTransport)
+      : typeof entry.url === "string"
+        ? "http"
+        : typeof entry.command === "string"
+          ? "stdio"
+          : typeof entry.serverId === "string"
+            ? "acp"
+            : undefined;
+
+  if (
+    (transport === "http" || transport === "streamable-http" || transport === "sse") &&
+    (typeof entry.url !== "string" || !entry.url.trim())
+  ) {
+    errors.push(`Step ${stepKey} MCP entry ${index + 1} requires url for ${transport}`);
+  }
+  if (transport === "stdio" && (typeof entry.command !== "string" || !entry.command.trim())) {
+    errors.push(`Step ${stepKey} MCP entry ${index + 1} requires command for stdio`);
+  }
+  if (transport === "acp" && (typeof entry.serverId !== "string" || !entry.serverId.trim())) {
+    errors.push(`Step ${stepKey} MCP entry ${index + 1} requires serverId for acp`);
+  }
+  if (entry.args !== undefined && (!Array.isArray(entry.args) || entry.args.some((arg) => typeof arg !== "string"))) {
+    errors.push(`Step ${stepKey} MCP entry ${index + 1} args must be a string array`);
+  }
+  if (entry.env !== undefined && !isStringMap(entry.env)) {
+    errors.push(`Step ${stepKey} MCP entry ${index + 1} env must be a string map`);
+  }
+  if (entry.headers !== undefined && !isStringMap(entry.headers)) {
+    errors.push(`Step ${stepKey} MCP entry ${index + 1} headers must be a string map`);
+  }
+  if (entry.cwd !== undefined && typeof entry.cwd !== "string") {
+    errors.push(`Step ${stepKey} MCP entry ${index + 1} cwd must be a string`);
+  }
+  if (entry.enabled !== undefined && typeof entry.enabled !== "boolean") {
+    errors.push(`Step ${stepKey} MCP entry ${index + 1} enabled must be boolean`);
+  }
+  if (entry.timeout !== undefined && (typeof entry.timeout !== "number" || !Number.isFinite(entry.timeout) || entry.timeout <= 0)) {
+    errors.push(`Step ${stepKey} MCP entry ${index + 1} timeout must be a positive number`);
+  }
+  if (entry.exposure !== undefined && (typeof entry.exposure !== "string" || !MCP_EXPOSURES.includes(entry.exposure as McpExposure))) {
+    errors.push(`Step ${stepKey} MCP entry ${index + 1} has an unsupported exposure`);
+  }
+  if (entry.toolExposure !== undefined && !isStringRecord(entry.toolExposure)) {
+    errors.push(`Step ${stepKey} MCP entry ${index + 1} toolExposure must be a string map`);
+  } else if (isRecord(entry.toolExposure)) {
+    for (const exposure of Object.values(entry.toolExposure)) {
+      if (!MCP_EXPOSURES.includes(exposure as McpExposure)) {
+        errors.push(`Step ${stepKey} MCP entry ${index + 1} has an unsupported tool exposure`);
+        break;
+      }
+    }
+  }
 }
 
 function validateSkillEntry(name: string, entry: SkillEntry, errors: string[]): void {
@@ -211,6 +308,15 @@ export function validateWorkflow(def: WorkflowDefinition): string[] {
     for (const dep of step.dependsOn ?? []) {
       if (!def.steps.some((s) => s.key === dep)) {
         errors.push(`Step ${step.key} depends on unknown step ${dep}`);
+      }
+    }
+
+    const mcps = step.taskSpec?.init?.mcps;
+    if (mcps !== undefined && !Array.isArray(mcps)) {
+      errors.push(`Step ${step.key} mcps must be an array`);
+    } else {
+      for (const [index, mcp] of (mcps ?? []).entries()) {
+        validateMcpEntry(mcp, step.key, index, errors);
       }
     }
 

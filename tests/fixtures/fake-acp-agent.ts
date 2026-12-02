@@ -9,6 +9,8 @@
  *   --capture-prompt-to <path>  write the exact prompt text received in the ACP
  *                      turn to this file, so tests can assert on what the agent
  *                      actually received (not just what the executor intended to send)
+ *   --capture-mcp-to <path>     write the MCP servers received in session/new
+ *                      to this file
  *
  * When --permission is set, the streamed message is "PERMISSION:<optionId|cancelled>"
  * so tests can assert how the client's permission policy resolved the request.
@@ -61,6 +63,7 @@ const stopReason = arg("--stop", "end_turn") as "end_turn" | "max_tokens" | "max
 const wantsPermission = process.argv.includes("--permission");
 const toolKind = arg("--kind", "edit") as "read" | "edit" | "search" | "fetch" | "execute" | "other";
 const capturePromptTo = process.argv.includes("--capture-prompt-to") ? arg("--capture-prompt-to", "") : null;
+const captureMcpTo = process.argv.includes("--capture-mcp-to") ? arg("--capture-mcp-to", "") : null;
 
 const stream = ndJsonStream(writableToWeb(process.stdout), readableToWeb(process.stdin));
 
@@ -69,7 +72,10 @@ new AgentSideConnection(
     async initialize() {
       return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: {} };
     },
-    async newSession() {
+    async newSession(params) {
+      if (captureMcpTo) {
+        fs.writeFileSync(captureMcpTo, JSON.stringify(params.mcpServers), "utf-8");
+      }
       return { sessionId: "fake-session" };
     },
     async prompt(params) {

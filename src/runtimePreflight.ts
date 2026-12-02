@@ -396,7 +396,7 @@ export function adapterImplementationStatuses(): AdapterImplementationStatus[] {
     {
       adapter: "gemini",
       status: "real",
-      detail: "routed through ACP via the Gemini CLI's native 'gemini --acp' mode when useRealAdapter is true; Gemini CLI manages its own auth",
+      detail: "routed through ACP via the Gemini CLI's native 'gemini --experimental-acp' mode when useRealAdapter is true; Gemini CLI manages its own auth",
     },
     {
       adapter: "qwen",
