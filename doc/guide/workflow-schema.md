@@ -48,6 +48,25 @@ JSON:
 }
 ```
 
+Structured MCP entries use a server `name` plus one transport: `http`/`streamable-http` with `url` and optional `headers`, `stdio` with `command`, optional `args`, `env`, and `cwd`, `sse` with `url`, or `acp` with `serverId`. Legacy string entries remain accepted; HTTP(S) strings are forwarded to ACP, and other strings are retained in the Pi prompt for compatibility.
+
+```yaml
+mcps:
+  - name: agent-sandbox
+    type: http
+    url: https://example.test/mcp
+    headers:
+      Authorization: "Bearer ${AGENT_SANDBOX_TOKEN}"
+  - name: local-tools
+    type: stdio
+    command: npx
+    args: [-y, my-tools]
+    env:
+      API_KEY: "${TOOLS_API_KEY}"
+```
+
+The Pi adapter writes named `http`/`streamable-http` and `stdio` entries to a per-run `PI_CODING_AGENT_DIR` and merges them with the user's existing Pi MCP servers. ACP receives every supported transport through `session/new`; disabled entries are not connected.
+
 ## Top-level fields
 
 - `key` (required): unique workflow identifier
@@ -71,7 +90,7 @@ JSON:
 - `taskSpec.adapterKey`: optional; omitted task adapters run with `pi-agent`. Explicit values are `pi-agent | mock | acp | opencode | codex | claude-code | kimi | gemini | qwen`.
 - `taskSpec.init.context`
 - `taskSpec.init.skills`
-- `taskSpec.init.mcps` (http(s) endpoints are passed to ACP agents as session MCP servers)
+- `taskSpec.init.mcps` (legacy strings or structured MCP server configs; supported transports are mapped to Pi and ACP adapter formats)
 - `taskSpec.init.systemPrompts`
 - `taskSpec.init.model`
 - `taskSpec.payload.mockResult`: `success | retry | rollback | restart | yield | fail`
@@ -137,6 +156,7 @@ validation:
 - dependencies must not form a cycle
 - `kind` must be one of `task`, `approval`, `system`
 - adapter key must be one of the supported adapters
+- MCP object names, transports, required transport fields, header/env maps, and exposure values must be valid
 - validation mode must be `none`, `human`, `external`, or `agent`
 - `mode: agent` is not allowed on an approval step's `approvalSpec.validation`
 - when `validation.mode` is `agent` and `validation.agent.adapterKey` is set, it must be one of the supported adapters
@@ -157,12 +177,12 @@ Current adapter implementation status:
 
 - `pi-agent`: real host adapter driving the `pi` coding agent CLI; default for omitted `taskSpec.adapterKey`
 - `mock`: deterministic in-process simulator
-- `acp`: Agent Client Protocol adapter; connects to any ACP agent over JSON-RPC/stdio when `useRealAdapter` is true and an agent command resolves. Verified against `gemini --acp`; set `payload.acpAgent: gemini` (or `acpCommand`/`acpArgs`).
+- `acp`: Agent Client Protocol adapter; connects to any ACP agent over JSON-RPC/stdio when `useRealAdapter` is true and an agent command resolves. Set `payload.acpAgent: gemini` (or `acpCommand`/`acpArgs`) to use the Gemini CLI.
 - `opencode`: runs real by default through ACP (`opencode acp`); requires the `opencode` CLI on the host unless `payload.useRealAdapter: false` opts the step out to a mock
 - `codex`: routed through ACP via the `codex-acp` bridge when `useRealAdapter` is true (`codex` itself has no native ACP). Install the bridge with `npm install -g @agentclientprotocol/codex-acp`; it reuses the codex CLI's own auth (`codex login` or API key).
 - `claude-code`: routed through ACP via the `claude-code-acp` bridge when `useRealAdapter` is true; bespoke executor deprecated (`payload.legacyExecutor`)
 - `kimi`: routed through ACP via the `kimi` CLI's native ACP mode (`kimi acp`) when `useRealAdapter` is true. No bridge package needed — Kimi speaks ACP directly, the same way `opencode`/`gemini` do. It reuses the Kimi CLI's own auth (`/login` inside the CLI).
-- `gemini`: routed through ACP via the official Gemini CLI's native ACP mode (`gemini --acp`) when `useRealAdapter` is true. No bridge package needed. Install with the Gemini CLI (npm package `@google/gemini-cli`); it reuses the Gemini CLI's own auth.
+- `gemini`: routed through ACP via the official Gemini CLI's native ACP mode (`gemini --experimental-acp`) when `useRealAdapter` is true. No bridge package needed. Install with the Gemini CLI (npm package `@google/gemini-cli`); it reuses the Gemini CLI's own auth.
 - `qwen`: routed through ACP via the official Qwen Code CLI's native ACP mode (`qwen --acp --experimental-skills`) when `useRealAdapter` is true. No bridge package needed. Install with Qwen Code (npm package `@qwen-code/qwen-code`); it reuses the Qwen Code CLI's own auth.
 
 When a step explicitly selects a non-pi adapter but the real path is not enabled (no `useRealAdapter`, or no resolvable ACP agent command), the step runs as a mock. `wfm doctor <workflow>` reports this under "Adapter warnings" and `wfm run` prints a warning before execution, so the fallback is never silent. `opencode` is the one adapter this doesn't apply to by default — it runs real without any opt-in flag, so an unresolvable agent command is reported as a warning rather than a silent fallback; an explicit `payload.useRealAdapter: false` opts out to the mock intentionally, with no warning.

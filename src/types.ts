@@ -35,6 +35,35 @@ export type AdapterKey =
   | "qwen"
   | "acp";
 
+export type McpTransport = "http" | "streamable-http" | "sse" | "stdio" | "acp";
+export type McpExposure = "codemode" | "codemode-deferred" | "deferred" | "direct" | "hidden";
+
+export interface McpKeyValue {
+  name: string;
+  value: string;
+}
+
+export type McpStringMap = Record<string, string> | McpKeyValue[];
+
+export interface McpServerConfig {
+  name: string;
+  type?: McpTransport;
+  url?: string;
+  headers?: McpStringMap;
+  command?: string;
+  args?: string[];
+  env?: McpStringMap;
+  cwd?: string;
+  serverId?: string;
+  description?: string;
+  enabled?: boolean;
+  timeout?: number;
+  exposure?: McpExposure;
+  toolExposure?: Record<string, McpExposure>;
+}
+
+export type McpConfig = string | McpServerConfig;
+
 export interface RetryPolicy {
   maxAttempts?: number;
 }
@@ -42,7 +71,7 @@ export interface RetryPolicy {
 export interface TaskInitConfig {
   context?: Record<string, unknown> | string;
   skills?: string[];
-  mcps?: string[];
+  mcps?: McpConfig[];
   systemPrompts?: string[];
   model?: string;
   // undefined/"all" = full accumulated global_state (default); "none" = empty; string[] = only those step keys' entries.
@@ -126,7 +155,7 @@ export interface InputEnvelope {
   };
   priming_configuration: {
     required_skills: string[];
-    mcp_endpoints: string[];
+    mcp_endpoints: McpConfig[];
     system_prompts: string[];
     context?: Record<string, unknown> | string;
     adapter?: AdapterKey;
@@ -195,7 +224,7 @@ export interface ContextSummary {
 export interface StepConfigSummary {
   model: string | null;
   skills: string[];
-  mcps: string[];
+  mcps: McpConfig[];
   systemPrompts: string[];
   contextSummary: ContextSummary;
 }

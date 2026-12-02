@@ -428,10 +428,16 @@ export async function executeStep(
   }
 
   // All non-pi agents run through ACP. opencode runs real by default (opt out with
-  // payload.useRealAdapter: false); acp / claude-code / codex opt in with
-  // payload.useRealAdapter: true.
+  // payload.useRealAdapter: false); acp / claude-code / codex / kimi / gemini / qwen
+  // opt in with payload.useRealAdapter: true.
   const acpRoutable =
-    adapterKey === "acp" || adapterKey === "claude-code" || adapterKey === "opencode" || adapterKey === "codex";
+    adapterKey === "acp" ||
+    adapterKey === "claude-code" ||
+    adapterKey === "opencode" ||
+    adapterKey === "codex" ||
+    adapterKey === "kimi" ||
+    adapterKey === "gemini" ||
+    adapterKey === "qwen";
   if (acpRoutable && shouldUseRealAcp(step)) {
     return executeAcpStep(step, input, attempt, workflow, workflowFilePath, hooks);
   }

@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { canUseInteractiveConfirmation, runWorkflow } from "../src/engine.ts";
-import type { RunSnapshot, WorkflowDefinition } from "../src/types.ts";
+import type { AdapterKey, RunSnapshot, WorkflowDefinition } from "../src/types.ts";
 import { fakePiAgentScript } from "./helpers/piAgentFake.ts";
 
 const ACP_FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-acp-agent.ts");
@@ -653,6 +653,37 @@ describe("engine routing", () => {
     expect(
       result.events.some((event) => event.type === "step.execution_finished" && event.payload.adapter === "acp")
     ).toBe(true);
+  });
+
+  it("routes the native ACP adapter presets through the ACP executor", async () => {
+    for (const adapterKey of ["kimi", "gemini", "qwen"] as AdapterKey[]) {
+      const wf: WorkflowDefinition = {
+        key: `${adapterKey}-wf`,
+        title: `${adapterKey} WF`,
+        steps: [
+          {
+            key: "build",
+            kind: "task",
+            validation: { mode: "none", required: false, autoConfirm: true },
+            taskSpec: {
+              adapterKey,
+              payload: {
+                useRealAdapter: true,
+                acpCommand: process.execPath,
+                acpArgs: [ACP_FIXTURE, "--text", `${adapterKey}-engine-output`],
+                timeoutMs: 8000,
+              },
+            },
+          },
+        ],
+      };
+
+      const result = await runWorkflow(wf, { autoConfirmAll: true });
+
+      expect(result.status).toBe("succeeded");
+      expect(result.outputs.build).toMatchObject({ adapter: adapterKey });
+      expect(String((result.outputs.build as Record<string, unknown>).output)).toContain(`${adapterKey}-engine-output`);
+    }
   });
 
   it("mocks an acp step (and does not reach the agent) when useRealAdapter is not set", async () => {

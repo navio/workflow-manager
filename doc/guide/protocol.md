@@ -30,7 +30,7 @@ In this repo, the input contract is represented by `InputEnvelope` in `src/types
   },
   "priming_configuration": {
     "required_skills": ["string"],
-    "mcp_endpoints": ["string"],
+    "mcp_endpoints": ["string | structured MCP server config"],
     "system_prompts": ["string"],
     "context": {},
     "adapter": "pi-agent | mock | acp | opencode | codex | claude-code | kimi | gemini | qwen",
@@ -86,10 +86,10 @@ The engine maps each envelope onto an adapter. `pi-agent` (the default) drives t
 coding agent CLI through JSON file envelopes. Every other non-mock agent runs through the
 `acp` adapter, which speaks the [Agent Client Protocol](https://agentclientprotocol.com)
 (JSON-RPC over stdio) to any ACP-compatible agent: it negotiates `initialize`, opens a
-session with the workflow `cwd` and any http(s) `mcps` as MCP servers, sends the composed
-prompt via `session/prompt`, streams `session/update` output back through the run's event
-log, answers `session/request_permission` from a per-step policy, and maps the turn's
-`stopReason` to the `OutputEnvelope`. The `claude-code`, `opencode`, `codex`, `kimi`,
+session with the workflow `cwd` and each enabled structured or legacy HTTP(S) `mcp` entry
+as an MCP server, sends the composed prompt via `session/prompt`, streams `session/update`
+output back through the run's event log, answers `session/request_permission` from a
+per-step policy, and maps the turn's `stopReason` to the `OutputEnvelope`. The `claude-code`, `opencode`, `codex`, `kimi`,
 `gemini`, and `qwen` adapter keys are presets that resolve to an ACP agent command.
 `opencode` routes through ACP and runs real by default
 (`taskSpec.payload.useRealAdapter: false` opts a step out to the mock executor); `acp`,
